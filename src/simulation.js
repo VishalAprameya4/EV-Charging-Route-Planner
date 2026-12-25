@@ -35,6 +35,8 @@ export class Simulation {
   started = 0
   energy = 0
   speedFactor = 0.4
+  // The guided demo pauses the clock at a chosen minute.
+  until = Infinity
   constructor() {
     this.power()
     for (const s of this.stations) {
@@ -180,7 +182,7 @@ export class Simulation {
   }
   step(dt) {
     if (!this.running) return
-    const target = this.time + dt * this.speed * this.speedFactor
+    const target = Math.min(this.until, this.time + dt * this.speed * this.speedFactor)
     const advance = (t) => {
       this.energy += (this.kw * (t - this.time)) / 60
       this.time = t
@@ -191,5 +193,6 @@ export class Simulation {
       if (!this.running) return
     }
     advance(target)
+    if (target === this.until) this.running = false
   }
 }

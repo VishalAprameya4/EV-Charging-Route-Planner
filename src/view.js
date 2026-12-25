@@ -161,6 +161,7 @@ function routeModel(scene) {
   chevron.anisotropy = 8
   chevron.wrapT = T.RepeatWrapping
   let routes = []
+  let shown = true
   function makeRoute(option, sim) {
     const main = option === sim.trip
     const path = pathFor(option, sim.options)
@@ -279,6 +280,10 @@ function routeModel(scene) {
     searchTime = 0
   return {
     car,
+    show(visible) {
+      if (visible && !shown) reveal = 0
+      shown = visible
+    },
     update(sim, time, dt) {
       const trip = sim.trip
       if (last !== sim.options) {
@@ -296,11 +301,12 @@ function routeModel(scene) {
         routes = sim.options.map((option) => makeRoute(option, sim))
       }
       searchTime += dt
-      wave.animate(searchTime)
+      wave.animate(shown ? searchTime : 9)
       if (trip) {
         if (searchTime > 0.47 || sim.running) reveal = Math.min(1, reveal + dt)
         chevron.offset.y = -time * 0.43
         routes.forEach((route, i) => {
+          route.group.visible = shown
           const { p, tangent } = route.update(1 - (1 - reveal) ** 3, dt)
           if (sim.options[i] === trip) {
             car.position.copy(p)
@@ -464,17 +470,22 @@ export function createMap(container, simRef, tick, setFlat) {
     view = { ...initial, zoom: 0.91 }
   let width,
     height,
-    span,
-    offset,
-    follow = false
+    follow = false,
+    stamp = 0
+  // Space covered by panels. The city is framed in what is left.
+  let insets = () => ({ left: 0, right: 0, top: 0, bottom: 0 })
+  let free = { width: 1, height: 1 }
   function resize() {
     width = container.clientWidth
     height = container.clientHeight
     const mobile = width < 760
-    offset = mobile ? 0 : Math.min(157, width * 0.14)
-    span = Math.max(229, (319 * height) / (width - 2 * offset))
+    const { left, right, top, bottom } = insets(width, height)
+    free = { width: width - left - right, height: height - top - bottom }
+    desired.ox = (left - right) / 2
+    desired.oy = (top - bottom) / 2
+    desired.span = Math.max(229, (319 * height) / free.width)
     if (mobile) {
-      span = Math.max((328 * height) / width, 280)
+      desired.span = Math.max((328 * height) / width, 280)
       initial.yaw = 0.16
       initial.pitch = 0.87
     } else {
@@ -484,12 +495,13 @@ export function createMap(container, simRef, tick, setFlat) {
     const ratio = Math.min(devicePixelRatio, 1.65, Math.sqrt(3200000 / (width * height)))
     renderer.setPixelRatio(ratio)
     renderer.setSize(width, height)
+    stamp++
   }
   const observer = new ResizeObserver(resize)
   observer.observe(container)
   resize()
   Object.assign(desired, initial)
-  Object.assign(view, initial, { zoom: 0.91 })
+  Object.assign(view, desired, { zoom: 0.91 })
   function fly(x, z, zoom) {
     follow = false
     Object.assign(desired, { x, z, zoom })
@@ -516,12 +528,12 @@ export function createMap(container, simRef, tick, setFlat) {
     const w = Math.max(...xs) - Math.min(...xs)
     const h = (Math.max(...zs) - Math.min(...zs)) * Math.sin(desired.pitch)
     const mobile = width < 760
-    const availableWidth = Math.max(180, width - 2 * offset - (mobile ? 96 : 236))
-    const availableHeight = Math.max(155, height - (mobile ? 365 : picking ? 166 : 200))
-    const zoom = (Math.min(availableWidth / Math.max(w, 1), availableHeight / Math.max(h, 1)) * span) / height
+    const availableWidth = Math.max(180, free.width - (picking ? 90 : mobile ? 96 : 190))
+    const availableHeight = Math.max(120, free.height - (picking ? 70 : 130))
+    const zoom =
+      (Math.min(availableWidth / Math.max(w, 1), availableHeight / Math.max(h, 1)) * desired.span) / height
     const fitted = clamp(zoom, 0.34, 1.68)
-    const centerX = picking ? x + (offset * span) / height / fitted : x
-    fly(centerX * c + z * s, z * c - centerX * s, fitted)
+    fly(x * c + z * s, z * c - x * s, fitted)
   }
   function fit(trip) {
     const options = simRef.current.options
@@ -556,7 +568,7 @@ export function createMap(container, simRef, tick, setFlat) {
       desired.pitch = clamp(desired.pitch + dy * 0.005, 0.38, 1.46)
     } else {
       follow = false
-      const step = span / (height * view.zoom)
+      const step = view.span / (height * view.zoom)
       const x = dx * step,
         z = (dy * step) / Math.sin(view.pitch)
       const c = Math.cos(view.yaw),
@@ -580,6 +592,24 @@ export function createMap(container, simRef, tick, setFlat) {
       'px,' +
       (((1 - tmp.y) * height) / 2).toFixed(1) +
       'px,0)'
+  }
+  // Algorithm state drawn over the map: junctions carry data-at, roads data-edge.
+  function overlay() {
+    for (const el of container.querySelectorAll('[data-at]')) {
+      if (el.stamp === stamp) continue
+      const ids = el.dataset.at.split('|').map((id) => vec(point(id), 1))
+      pin(el, ids.length > 1 ? ids[0].lerp(ids[1], 0.5) : ids[0])
+      el.stamp = stamp
+    }
+    for (const line of container.querySelectorAll('[data-edge]')) {
+      if (line.stamp === stamp) continue
+      line.dataset.edge.split('|').forEach((id, i) => {
+        tmp.copy(vec(point(id), 1)).project(camera)
+        line.setAttribute('x' + (i + 1), (((1 + tmp.x) * width) / 2).toFixed(1))
+        line.setAttribute('y' + (i + 1), (((1 - tmp.y) * height) / 2).toFixed(1))
+      })
+      line.stamp = stamp
+    }
   }
   let overhead = false
   let last = performance.now(),
@@ -614,9 +644,10 @@ export function createMap(container, simRef, tick, setFlat) {
     }
     if (sim.running || sim.phase === 'ready' || sim.phase === 'done') elapsed += dt
     const previous = sim.phase
+    const moving = sim.running
     sim.step(dt)
     if (follow && previous !== sim.phase && sim.phase === 'charging') desired.zoom = width < 760 ? 3.8 : 2.95
-    if (previous !== sim.phase || (sim.running && now - prevUI > 100)) {
+    if (previous !== sim.phase || moving !== sim.running || (moving && now - prevUI > 100)) {
       prevUI = now
       tick()
     }
@@ -646,12 +677,11 @@ export function createMap(container, simRef, tick, setFlat) {
       }
     }
     const { x, z, yaw, pitch } = view
-    const unit = span / (height * view.zoom)
-    const lift = width < 760 ? -Math.min(88, height * 0.14) : 0
-    camera.left = (-width / 2 - offset) * unit
-    camera.right = (width / 2 - offset) * unit
-    camera.top = (height / 2 + lift) * unit
-    camera.bottom = (-height / 2 + lift) * unit
+    const unit = view.span / (height * view.zoom)
+    camera.left = (-width / 2 - view.ox) * unit
+    camera.right = (width / 2 - view.ox) * unit
+    camera.top = (height / 2 + view.oy) * unit
+    camera.bottom = (-height / 2 + view.oy) * unit
     camera.position.set(
       x + 450 * Math.sin(yaw) * Math.cos(pitch),
       450 * Math.sin(pitch),
@@ -660,6 +690,8 @@ export function createMap(container, simRef, tick, setFlat) {
     camera.lookAt(x, 0, z)
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
+    if (!settled) stamp++
+    overlay()
     for (const m of markers) pin(m.el, m.pos)
     pin(carPin, route.car.position)
     for (const junction of container.querySelectorAll('[data-origin]')) {
@@ -700,6 +732,11 @@ export function createMap(container, simRef, tick, setFlat) {
     reset,
     fit,
     pickStart,
+    showRoutes: route.show,
+    inset(fn) {
+      insets = fn
+      resize()
+    },
     zoom,
     fly,
     track(enabled = true) {

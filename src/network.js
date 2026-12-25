@@ -55,25 +55,29 @@ for (const id of roads.keys()) {
   origins[id] ??= 'Junction ' + 'ABCDEFG'[x + 3] + (z + 4)
 }
 
-export function shortestPaths(from, closed, byDistance = false) {
+export function shortestPaths(from, closed, byDistance = false, observe) {
   const dist = new Map([[from, 0]])
   const minutes = new Map([[from, 0]])
   const visited = []
   const parent = new Map()
   const frontier = new MinHeap()
   frontier.push(0, from)
+  observe?.('start', { dist, parent, frontier })
   while (frontier.peek()) {
     const { key: cost, value: node } = frontier.pop()
+    observe?.('pop', { node, cost })
     if (cost > dist.get(node)) continue
     visited.push({ node, cost })
     for (const road of roads.get(node)) {
       const time = cost + (byDistance ? 1 : road.minutes)
+      observe?.('try', { node, road, time })
       if (closed.has(road.key) || time >= (dist.get(road.to) ?? Infinity)) continue
       parent.set(road.to, node)
       minutes.set(road.to, minutes.get(node) + road.minutes)
       dist.set(road.to, time)
       frontier.push(time, road.to)
     }
+    observe?.('expanded', { node, cost })
   }
   return (node) => {
     if (!dist.has(node)) return null
